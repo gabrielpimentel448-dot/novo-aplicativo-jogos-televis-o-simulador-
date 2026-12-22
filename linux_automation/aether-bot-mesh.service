@@ -1,0 +1,12 @@
+[Unit]
+Description=Aether-Force Active Bot Mesh Daemon v5
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/bin/aether_force_monolith_v5.py mesh daemon --workload-mb 4
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

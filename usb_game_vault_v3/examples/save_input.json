@@ -1,0 +1,7 @@
+{
+  "stages": { "current_stage": "ato_03_ruinas", "checkpoint": "altar_sul", "completed": ["ato_01", "ato_02"] },
+  "levels": { "level": 27, "xp": 148200, "next_level_xp": 155000 },
+  "skill_manual": { "skill_points": 3, "unlocked": ["corte_vazio", "escudo_runico"], "notes_read": ["cap_01", "cap_02"] },
+  "game_config": { "difficulty": "hard", "subtitle_lang": "pt-BR", "master_volume": 0.8 },
+  "pad_config": { "profile": "DualSense_Philco_TV", "deadzone": 0.08, "sensitivity": 1.15, "anti_drift": true, "haptics": true }
+}

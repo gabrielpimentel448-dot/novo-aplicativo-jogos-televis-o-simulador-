@@ -1,0 +1,12 @@
+[Unit]
+Description=Aether-Force Wi-Fi Activation Bridge v5
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/bin/aether_force_monolith_v5.py bridge --port 9010
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

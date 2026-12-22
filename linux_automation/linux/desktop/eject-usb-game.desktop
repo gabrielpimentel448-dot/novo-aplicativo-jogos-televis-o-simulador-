@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Ejetar Jogo USB (Salvar PNG)
+Comment=Salva o progresso no SaveOnlyImageVault, sincroniza, desmonta e notifica no Cinnamon
+Exec=bash -c 'set -o pipefail; "$HOME/eject_usb_game.sh" --usb-mount "/media/$USER/USB_JOGO" --game-id "jogo_pendrive_01" --proc-pattern "Game/start.sh" || { notify-send -u critical -i dialog-error "Ejetar Jogo USB" "Falha ao executar eject_usb_game.sh"; exit 1; }'
+Icon=media-eject
+Terminal=false
+Categories=Game;Utility;
+StartupNotify=true

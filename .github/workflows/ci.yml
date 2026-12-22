@@ -1,0 +1,19 @@
+name: CI - PS5 Philco 40 TV v4.0
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Syntax check Python scripts
+        run: python3 -m compileall -q aether_force_v5 pc_streaming_server usb_game_vault_v3
+      - name: Run unified v3 tests
+        run: python3 aether_force_v5/test_unified_v3.py

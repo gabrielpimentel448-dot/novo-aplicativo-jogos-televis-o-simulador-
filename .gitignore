@@ -1,0 +1,30 @@
+# Dependências e builds Web/Node
+node_modules/
+dist/
+.vite/
+*.log
+
+# Python e SQLite WAL local (não subir banco binário local nem cache)
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+
+# Android / Gradle
+.gradle/
+build/
+local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Variáveis de ambiente e sistema
+.env
+.env.local
+.DS_Store
+Thumbs.db

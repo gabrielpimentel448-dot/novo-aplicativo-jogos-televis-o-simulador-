@@ -1,0 +1,17 @@
+{
+  "bundle": "aether_force_v5_complete_conversation_bundle.zip",
+  "version": "5.0",
+  "generated_date": "2026-12-22",
+  "stages": [
+    "1. Multiprocessador digital inicial (CPU/GPU/RAM virtuais)",
+    "2. Aether-Force v2 (SharedMemory zero-copy, C99/OpenMP, auditoria/CRC32/quarentena)",
+    "3. Integração DigitalRAMv2.dump_snapshot + pre-eject gate fail-closed",
+    "4. Restauração no boot com validação .sha256 e manifest.json (SHA-256, CRC32, órfãos)",
+    "5. Regras udev e units systemd --user",
+    "6. CLI unificado aetherctl (config, benchmark, restore, eject, doctor, pack, mesh)",
+    "7. Rede de bots ativos (AetherBotMesh v2, PriorityJobQueue, Circuit Breaker, WatchdogBot)",
+    "8. Ponte Wi-Fi HMAC-SHA256 + anti-replay + AETHER_DISCOVER",
+    "9. Consolidação monolítica v5 + instalador Linux Mint/Termux + ZIP completo"
+  ],
+  "note_on_external_zips": "Arquivos ZIP anteriores citados na conversa (usb_game_vault_pack-v3.zip, aether_force_v4_bundle.zip, aether_force_v5_monolith.zip) não estavam montados no sandbox; seus módulos equivalentes foram consolidados no monolito v5."
+}

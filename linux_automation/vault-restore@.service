@@ -1,0 +1,10 @@
+[Unit]
+Description=Aether-Force SaveOnlyImageVault Mount Restore (%i)
+After=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/bin/mount_usb_game_vault.sh /media/%u/%i /media/%u/%i/save_only_vault /media/%u/%i/.aether/ram_snapshot.json
+
+[Install]
+WantedBy=default.target

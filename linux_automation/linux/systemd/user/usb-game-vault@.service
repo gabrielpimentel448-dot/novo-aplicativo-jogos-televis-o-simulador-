@@ -1,0 +1,13 @@
+[Unit]
+Description=Launcher automatico de jogo do pendrive com SaveOnlyImageVault (%i)
+After=graphical-session.target
+
+[Service]
+Type=simple
+Environment=DISPLAY=:0
+Environment=XDG_RUNTIME_DIR=%t
+ExecStart=%h/usb-game-vault-launch.sh %i
+Restart=no
+
+[Install]
+WantedBy=default.target
