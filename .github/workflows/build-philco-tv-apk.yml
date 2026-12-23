@@ -1,0 +1,64 @@
+name: Compilar APK Smart TV Philco 40 (PS5 GameHub TV)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'tv_app_android_philco40/**'
+      - '.github/workflows/build-philco-tv-apk.yml'
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-tv-apk:
+    name: Build APK Philco 40 Android TV
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Clonar repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Configurar Gradle 8.6
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.6'
+
+      - name: Compilar APK Debug (Smart TV Philco 40)
+        working-directory: tv_app_android_philco40
+        run: gradle assembleDebug --stacktrace
+
+      - name: Copiar APK final
+        run: cp tv_app_android_philco40/app/build/outputs/apk/debug/app-debug.apk Philco_40_PS5_GameHub_TV.apk
+
+      - name: Disponibilizar APK nos Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Philco-40-PS5-GameHub-TV-APK
+          path: Philco_40_PS5_GameHub_TV.apk
+
+      - name: Publicar Release (se enviado por tag v*)
+        if: startsWith(github.ref, 'refs/tags/') && github.repository == 'gabrielpimentel448-dot/novo-aplicativo-jogos-televis-o-simulador-'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: "Philco 40 PS5 GameHub TV ${{ github.ref_name }}"
+          generate_release_notes: true
+          files: Philco_40_PS5_GameHub_TV.apk
+          draft: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
