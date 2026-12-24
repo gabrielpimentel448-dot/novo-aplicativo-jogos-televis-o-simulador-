@@ -96,7 +96,8 @@ class TvHubBridgeService : Service() {
             executor.execute { runWsPairServer() }
             executor.execute { runUdpGamepadReceiver() }
             executor.execute { runTcpGamepadReceiver() }
-            executor.execute { discoverDadosGamesServer() }
+            executor.execute { runTvBeaconLoop() }
+            executor.execute { runDadosGamesAutoListener() }
         }
         return START_STICKY
     }
@@ -398,4 +399,51 @@ class TvHubBridgeService : Service() {
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .build()
     }
+
+    private fun runTvBeaconLoop() {
+        while (running.get()) {
+            try {
+                val st = TvAutoWifiNetworkEngine.getStatus(this)
+                if (st.connected && st.ipAddress != "127.0.0.1") {
+                    val reply = "PHILCO_TV_V8_PRO_OK|${st.ipAddress}|$WS_PAIR_AND_UDP_PORT|$TV_NUMBER|$currentPairCode".toByteArray(Charsets.UTF_8)
+                    DatagramSocket().use { sock ->
+                        sock.broadcast = true
+                        for (t in TvAutoWifiNetworkEngine.getBroadcastTargets(this)) {
+                            sock.send(DatagramPacket(reply, reply.size, t, DISCOVERY_UDP_PORT))
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+            try { Thread.sleep(3000) } catch (_: InterruptedException) { break }
+        }
+    }
+
+    private fun runDadosGamesAutoListener() {
+        while (running.get()) {
+            try {
+                discoverDadosGamesServer()
+                DatagramSocket(null).apply {
+                    reuseAddress = true
+                    broadcast = true
+                    soTimeout = 3000
+                    bind(InetSocketAddress(DADOS_GAMES_DISCOVERY_PORT))
+                }.use { sock ->
+                    val buf = ByteArray(256)
+                    val packet = DatagramPacket(buf, buf.size)
+                    sock.receive(packet)
+                    val text = String(packet.data, 0, packet.length, Charsets.UTF_8).trim()
+                    if (text.startsWith("DADOS_GAMES_V1_OK|")) {
+                        val parts = text.split("|")
+                        if (parts.size >= 3) {
+                            sendBroadcast(Intent(ACTION_DADOS_GAMES_FOUND).apply {
+                                setPackage(packageName)
+                                putExtra("baseUrl", "http://${parts[1]}:${parts[2]}")
+                            })
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
 }
