@@ -1,5 +1,7 @@
 package com.philco.ps5livedb.tv
 
+import android.widget.Toast
+
 import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
@@ -52,6 +54,9 @@ class TvMainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        TvHubBridgeService.start(this)
+        TvBluetoothHelper.requestPermissions(this)
+        Toast.makeText(this, "TV-40 Hub ativo • Codigo: ${TvHubBridgeService.currentPairCode}", Toast.LENGTH_LONG).show()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#0A0C10"))
