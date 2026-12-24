@@ -264,5 +264,53 @@ class TvMainActivity : AppCompatActivity() {
                 }
             }
         }
+    
+        @JavascriptInterface
+        fun getLightPanelJson(): String = TvLightPanelCache.loadJson(this@TvMainActivity)
+
+        @JavascriptInterface
+        fun saveLightPanelJson(libraryJson: String): Int =
+            TvLightPanelCache.saveMetadataFromLibraryJson(this@TvMainActivity, libraryJson)
+
+        @JavascriptInterface
+        fun openRemoteGameStream(gameId: String, name: String, streamUrl: String) {
+            runOnUiThread {
+                val safeName = name.replace("'", "")
+                hudText.text = "Streaming remoto: $safeName"
+                webView.evaluateJavascript(
+                    "try{window.onRemoteGameReady&&window.onRemoteGameReady({id:'$gameId',name:'$safeName',streamUrl:'$streamUrl',mode:'remote_host'});}catch(e){}",
+                    null
+                )
+            }
+        }
+
+        @JavascriptInterface
+        fun syncStageSaveToPhone(gameId: String, stageLabel: String, stateJson: String): Boolean {
+            if (dadosGamesUrl.isBlank()) return false
+            TvVpuWorkerPool.vpuSave.execute {
+                try {
+                    val conn = (java.net.URL("$dadosGamesUrl/api/saves").openConnection() as java.net.HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        doOutput = true
+                        connectTimeout = 5000
+                        readTimeout = 8000
+                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    }
+                    val body = JSONObject()
+                        .put("gameId", gameId)
+                        .put("stage", stageLabel)
+                        .put("state", stateJson)
+                        .toString()
+                        .toByteArray(Charsets.UTF_8)
+                    conn.outputStream.use { it.write(body) }
+                    val ok = conn.responseCode in 200..299
+                    runOnUiThread {
+                        if (ok) hudText.text = "Fase salva no celular: $stageLabel"
+                    }
+                } catch (_: Exception) {}
+            }
+            return true
+        }
+
     }
 }
