@@ -1,149 +1,268 @@
 package com.philco.ps5livedb.tv
 
-import android.widget.Toast
-
+import android.annotation.SuppressLint
+import android.content.Context
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.wifi.WifiManager
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
+import android.view.Gravity
 import android.view.KeyEvent
-import android.view.MotionEvent
-import android.widget.*
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONObject
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetSocketAddress
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Interface 10-foot (Philco 40" Android TV) — atualiza jogos automaticamente a partir do Banco Ao Vivo do Celular,
- * mantem configuracoes dos simuladores editaveis na TV e inicia jogos com controle PS4 Bluetooth pareado.
+ * TvMainActivity v3.0:
+ * - Abre diretamente o Hub PS5 completo (ps5-philco40-tv-standalone.html embutido em assets/)
+ * - Wi-Fi / Ethernet / IPv4 automaticos (sem tela manual de IP)
+ * - Descoberta automatica do Dados Games (UDP 8767) e anuncio da TV-40 (UDP 5001)
+ * - Bridge nativa @JavascriptInterface ("TvNative") + TvVpuWorkerPool (tv_bridge)
+ * - Selo compacto no canto superior com logo neon |S| e status ao vivo
  */
 class TvMainActivity : AppCompatActivity() {
-    private val handler = Handler(Looper.getMainLooper())
-    private var lastVersion = -1
-    private var games: List<TvGameItem> = emptyList()
-    private var activeConfig = JSONObject()
-    private var padBridge: GamepadBridgeV8Pro? = null
 
-    private lateinit var phoneUrlInput: EditText
-    private lateinit var pcIpInput: EditText
-    private lateinit var statusView: TextView
-    private lateinit var listView: ListView
-    private lateinit var spQuality: Spinner
-    private lateinit var spDlss: Spinner
+    private lateinit var webView: WebView
+    private lateinit var hudText: TextView
+    private lateinit var hudPill: LinearLayout
+    private val running = AtomicBoolean(true)
+    private var multicastLock: WifiManager.MulticastLock? = null
 
-    private val livePoller = object : Runnable {
-        override fun run() {
-            val baseUrl = phoneUrlInput.text.toString().trim().ifEmpty { "http://192.168.1.105:8766" }
-            LiveLibraryClient.fetchLibrary(baseUrl) { ver, list, cfg ->
-                if (ver > lastVersion) {
-                    lastVersion = ver
-                    games = list
-                    if (cfg != null) activeConfig = cfg
-                    runOnUiThread {
-                        listView.adapter = ArrayAdapter(
-                            this@TvMainActivity,
-                            android.R.layout.simple_list_item_1,
-                            games.map { "[${it.system.uppercase()}]  ${it.name}  (${it.sizeMb} MB)  ▶ PLAY" }
-                        )
-                        statusView.text = "🟢 Sincronizado Ao Vivo (v$ver) · ${games.size} jogos prontos na TV Philco 40\""
-                    }
-                }
-            }
-            handler.postDelayed(this, 3000)
-        }
+    @Volatile
+    private var dadosGamesUrl: String = ""
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun pillBg(fill: String, stroke: String) = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = 99f * resources.displayMetrics.density
+        setColor(Color.parseColor(fill))
+        setStroke(2, Color.parseColor(stroke))
     }
 
+    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        TvHubBridgeService.start(this)
-        TvBluetoothHelper.requestPermissions(this)
-        Toast.makeText(this, "TV-40 Hub ativo • Codigo: ${TvHubBridgeService.currentPairCode}", Toast.LENGTH_LONG).show()
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0A0C10"))
-            setPadding(40, 28, 40, 28)
+
+        // Inicia servico de ponte caso exista no repositorio
+        try {
+            val svcClass = Class.forName("com.philco.ps5livedb.tv.TvHubBridgeService")
+            val companion = svcClass.getField("Companion").get(null)
+            companion?.javaClass?.methods?.firstOrNull { it.name == "start" && it.parameterTypes.size == 1 }?.invoke(companion, this)
+        } catch (_: Exception) {}
+
+        acquireMulticastLock()
+
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#04050E"))
         }
 
-        val header = TextView(this).apply {
-            text = "🎮 PHILCO 40\" PS5 GAMEHUB TV — BANCO AO VIVO + STREAMING"
-            textSize = 22f
-            setTextColor(Color.parseColor("#7DD3FC"))
-        }
-
-        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        phoneUrlInput = EditText(this).apply { setText("http://192.168.1.105:8766"); setTextColor(Color.WHITE); hint = "URL Celular LiveDB" }
-        pcIpInput = EditText(this).apply { setText("192.168.1.100"); setTextColor(Color.WHITE); hint = "IP PC Streaming" }
-        spQuality = Spinner(this).apply {
-            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, listOf("1080p60 HEVC", "4K60 HDR10", "720p60 AV1"))
-        }
-        spDlss = Spinner(this).apply {
-            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, listOf("DLSS 4.5 M (13)", "DLSS 4.5 L (12)", "FSR 2.2"))
-        }
-        val btnSaveSimCfg = Button(this).apply { text = "⚙ Salvar Config Simulador" }
-        listOf(phoneUrlInput, pcIpInput, spQuality, spDlss, btnSaveSimCfg).forEach { bar.addView(it) }
-
-        statusView = TextView(this).apply {
-            text = "Aguardando pareamento com Celular LiveDB (porta 8766)..."
-            setTextColor(Color.parseColor("#CBD5E1"))
-            setPadding(0, 12, 0, 12)
-        }
-
-        listView = ListView(this).apply {
-            setBackgroundColor(Color.parseColor("#111827"))
-            setOnItemClickListener { _, _, pos, _ ->
-                val g = games.getOrNull(pos) ?: return@setOnItemClickListener
-                val pcIp = pcIpInput.text.toString().trim()
-                padBridge?.close()
-                padBridge = GamepadBridgeV8Pro(pcIp, 5000)
-                statusView.text = "▶ Iniciando ${g.name} (${g.system.uppercase()}) no servidor $pcIp..."
-                LiveLibraryClient.launchOnPc(pcIp, g) { ok, msg ->
-                    runOnUiThread { statusView.text = if (ok) "🎮 Rodando ${g.name} (Controle PS4 BT ativo!)" else "Erro: $msg" }
+        webView = WebView(this).apply {
+            setBackgroundColor(Color.parseColor("#04050E"))
+            isFocusable = true
+            isFocusableInTouchMode = true
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                allowFileAccess = true
+                allowContentAccess = true
+                mediaPlaybackRequiresUserGesture = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                cacheMode = WebSettings.LOAD_DEFAULT
+            }
+            addJavascriptInterface(TvNativeBridge(), "TvNative")
+            webChromeClient = WebChromeClient()
+            webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    pushAutoNetworkToWeb()
                 }
             }
         }
+        root.addView(webView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        btnSaveSimCfg.setOnClickListener {
-            activeConfig.put("quality", spQuality.selectedItem.toString().substringBefore(" "))
-            activeConfig.put("overscanPct", 2)
-            activeConfig.put("touchOverlay", false)
-            val pcUrl = "http://${pcIpInput.text.toString().trim()}:8765"
-            LiveLibraryClient.pushConfigUpdate(pcUrl, activeConfig) { ok ->
-                runOnUiThread { statusView.text = if (ok) "✅ Config dos simuladores salva e sincronizada!" else "Aviso: PC offline" }
+        // Selo discreto com Logo Neon |S| + status automatico (nao cobre o hub PS5)
+        hudPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = pillBg("#D9060A18", "#38BDF8")
+            setPadding(dp(8), dp(4), dp(12), dp(4))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply {
+                topMargin = dp(10)
+                marginEnd = dp(14)
             }
         }
+        hudPill.addView(TvBrandLogoView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginEnd = dp(8) }
+        })
+        hudText = TextView(this).apply {
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+        }
+        hudPill.addView(hudText)
+        root.addView(hudPill)
 
-        listOf(header, bar, statusView, listView).forEach { root.addView(it) }
         setContentView(root)
-        handler.post(livePoller)
-    }
+        updateHud()
 
-    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
-        val lx = (event.getAxisValue(MotionEvent.AXIS_X) * 32767).toInt().toShort()
-        val ly = (event.getAxisValue(MotionEvent.AXIS_Y) * 32767).toInt().toShort()
-        val rx = (event.getAxisValue(MotionEvent.AXIS_Z) * 32767).toInt().toShort()
-        val ry = (event.getAxisValue(MotionEvent.AXIS_RZ) * 32767).toInt().toShort()
-        val l2 = (event.getAxisValue(MotionEvent.AXIS_LTRIGGER) * 255).toInt()
-        val r2 = (event.getAxisValue(MotionEvent.AXIS_RTRIGGER) * 255).toInt()
-        padBridge?.sendState(0, lx, ly, rx, ry, l2, r2)
-        return super.onGenericMotionEvent(event)
+        // Carrega a interface PS5 completa embutida em assets/
+        val hasEmbeddedHtml = try { assets.list("")?.contains("ps5-philco40-tv-standalone.html") == true } catch (_: Exception) { false }
+        if (hasEmbeddedHtml) {
+            webView.loadUrl("file:///android_asset/ps5-philco40-tv-standalone.html")
+        } else {
+            webView.loadDataWithBaseURL(
+                null,
+                "<html><body style='background:#04050E;color:#fff;font-family:sans-serif;padding:32px'><h2>Philco 40\" PS5 GameHub TV</h2><p>Embutindo interface v3.0... Coloque o ZIP completo em Downloads e rode o script novamente.</p></body></html>",
+                "text/html", "UTF-8", null
+            )
+        }
+
+        // Threads VPU dedicadas para descoberta automatica
+        TvVpuWorkerPool.vpuTv.execute { runDadosGamesAutoDiscovery() }
+        TvVpuWorkerPool.vpuPad.execute { runTvBeaconLoop() }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        val bit = when (keyCode) {
-            KeyEvent.KEYCODE_BUTTON_A -> 1
-            KeyEvent.KEYCODE_BUTTON_B -> 2
-            KeyEvent.KEYCODE_BUTTON_X -> 4
-            KeyEvent.KEYCODE_BUTTON_Y -> 8
-            KeyEvent.KEYCODE_BUTTON_L1 -> 16
-            KeyEvent.KEYCODE_BUTTON_R1 -> 32
-            else -> 0
+        if (keyCode == KeyEvent.KEYCODE_BACK && webView.canGoBack()) {
+            webView.goBack()
+            return true
         }
-        if (bit != 0) padBridge?.sendState(bit, 0, 0, 0, 0, 0, 0)
         return super.onKeyDown(keyCode, event)
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(livePoller)
-        padBridge?.close()
+        running.set(false)
+        try { if (multicastLock?.isHeld == true) multicastLock?.release() } catch (_: Exception) {}
         super.onDestroy()
+    }
+
+    private fun acquireMulticastLock() {
+        try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            multicastLock = wm?.createMulticastLock("philco_tv_v3_discovery")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun updateHud() {
+        val st = TvAutoWifiNetworkEngine.getStatus(this)
+        val dg = if (dadosGamesUrl.isNotBlank()) "Dados OK" else "Buscando Dados"
+        hudText.text = "● ${st.transport} (${st.ipAddress}) • TV-40 • $dg"
+        hudPill.background = if (dadosGamesUrl.isNotBlank()) pillBg("#D9064E3B", "#34D399") else pillBg("#D9060A18", "#38BDF8")
+    }
+
+    private fun pushAutoNetworkToWeb() {
+        val st = TvAutoWifiNetworkEngine.getStatus(this)
+        val vpu = TvVpuWorkerPool.summaryJson()
+        val js = """
+            try {
+              window.__TV_AUTO_NET__ = {connected:${st.connected},internet:${st.hasInternet},transport:'${st.transport}',ip:'${st.ipAddress}',dadosGamesUrl:'$dadosGamesUrl'};
+              window.__TV_VPU__ = $vpu;
+              if (typeof window.onTvAutoNetwork === 'function') window.onTvAutoNetwork(window.__TV_AUTO_NET__);
+              if ('$dadosGamesUrl' && typeof window.onDadosGamesAutoFound === 'function') window.onDadosGamesAutoFound('$dadosGamesUrl');
+            } catch(e) {}
+        """.trimIndent()
+        runOnUiThread { webView.evaluateJavascript(js, null) }
+    }
+
+    private fun runDadosGamesAutoDiscovery() {
+        while (running.get()) {
+            try {
+                DatagramSocket(null).apply {
+                    reuseAddress = true
+                    broadcast = true
+                    soTimeout = 3000
+                    bind(InetSocketAddress(8767))
+                }.use { sock ->
+                    val probe = "DISCOVER_DADOS_GAMES_V1".toByteArray(Charsets.UTF_8)
+                    for (t in TvAutoWifiNetworkEngine.getBroadcastTargets(this)) {
+                        runCatching { sock.send(DatagramPacket(probe, probe.size, t, 8767)) }
+                    }
+                    val buf = ByteArray(256)
+                    val pkt = DatagramPacket(buf, buf.size)
+                    sock.receive(pkt)
+                    val msg = String(pkt.data, 0, pkt.length, Charsets.UTF_8).trim()
+                    if (msg.startsWith("DADOS_GAMES_V1_OK|")) {
+                        val parts = msg.split("|")
+                        if (parts.size >= 3) {
+                            val newUrl = "http://${parts[1]}:${parts[2]}"
+                            if (newUrl != dadosGamesUrl) {
+                                dadosGamesUrl = newUrl
+                                runOnUiThread { updateHud() }
+                                pushAutoNetworkToWeb()
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+            try { Thread.sleep(2500) } catch (_: InterruptedException) { break }
+        }
+    }
+
+    private fun runTvBeaconLoop() {
+        while (running.get()) {
+            try {
+                val st = TvAutoWifiNetworkEngine.getStatus(this)
+                if (st.connected && st.ipAddress != "127.0.0.1") {
+                    val reply = "PHILCO_TV_V8_PRO_OK|${st.ipAddress}|5000|TV-40|000000".toByteArray(Charsets.UTF_8)
+                    DatagramSocket().use { sock ->
+                        sock.broadcast = true
+                        for (t in TvAutoWifiNetworkEngine.getBroadcastTargets(this)) {
+                            runCatching { sock.send(DatagramPacket(reply, reply.size, t, 5001)) }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+            try { Thread.sleep(3000) } catch (_: InterruptedException) { break }
+        }
+    }
+
+    inner class TvNativeBridge {
+        @JavascriptInterface
+        fun getNetworkStatusJson(): String {
+            val st = TvAutoWifiNetworkEngine.getStatus(this@TvMainActivity)
+            return JSONObject()
+                .put("connected", st.connected)
+                .put("hasInternet", st.hasInternet)
+                .put("transport", st.transport)
+                .put("ip", st.ipAddress)
+                .put("dadosGamesUrl", dadosGamesUrl)
+                .toString()
+        }
+
+        @JavascriptInterface
+        fun getVpuSummaryJson(): String = TvVpuWorkerPool.summaryJson()
+
+        @JavascriptInterface
+        fun downloadGameFromPhone(name: String, url: String): Boolean {
+            return GameDownloaderFromPhone.downloadIfUrl(this@TvMainActivity, name, url) { msg ->
+                runOnUiThread {
+                    hudText.text = msg
+                    webView.evaluateJavascript("try{window.onTvDownloadStatus&&window.onTvDownloadStatus('${msg.replace("'", "")}');}catch(e){}", null)
+                }
+            }
+        }
     }
 }
