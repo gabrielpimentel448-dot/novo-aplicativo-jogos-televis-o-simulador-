@@ -21,6 +21,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONObject
+import java.net.URL
+import java.net.HttpURLConnection
+import android.util.Base64
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetSocketAddress
@@ -81,6 +84,10 @@ class TvMainActivity : AppCompatActivity() {
                 databaseEnabled = true
                 allowFileAccess = true
                 allowContentAccess = true
+                @Suppress("DEPRECATION")
+                allowFileAccessFromFileURLs = true
+                @Suppress("DEPRECATION")
+                allowUniversalAccessFromFileURLs = true
                 mediaPlaybackRequiresUserGesture = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 cacheMode = WebSettings.LOAD_DEFAULT
@@ -91,6 +98,7 @@ class TvMainActivity : AppCompatActivity() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     pushAutoNetworkToWeb()
+                    lastSyncedLibHash = 0
                 }
             }
         }
@@ -140,6 +148,7 @@ class TvMainActivity : AppCompatActivity() {
         // Threads VPU dedicadas para descoberta automatica
         TvVpuWorkerPool.vpuTv.execute { runDadosGamesAutoDiscovery() }
         TvVpuWorkerPool.vpuPad.execute { runTvBeaconLoop() }
+        TvVpuWorkerPool.vpuSave.execute { syncDadosGamesLibraryLoop() }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
@@ -187,37 +196,123 @@ class TvMainActivity : AppCompatActivity() {
         runOnUiThread { webView.evaluateJavascript(js, null) }
     }
 
+    private fun httpGetText(urlStr: String, timeoutMs: Int = 2500): String? {
+        return try {
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+            }
+            if (conn.responseCode in 200..299) {
+                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } else null
+        } catch (_: Exception) { null }
+    }
+
     private fun runDadosGamesAutoDiscovery() {
         while (running.get()) {
-            try {
-                DatagramSocket(null).apply {
-                    reuseAddress = true
-                    broadcast = true
-                    soTimeout = 3000
-                    bind(InetSocketAddress(8767))
-                }.use { sock ->
-                    val probe = "DISCOVER_DADOS_GAMES_V1".toByteArray(Charsets.UTF_8)
-                    for (t in TvAutoWifiNetworkEngine.getBroadcastTargets(this)) {
-                        runCatching { sock.send(DatagramPacket(probe, probe.size, t, 8767)) }
-                    }
-                    val buf = ByteArray(256)
-                    val pkt = DatagramPacket(buf, buf.size)
-                    sock.receive(pkt)
-                    val msg = String(pkt.data, 0, pkt.length, Charsets.UTF_8).trim()
-                    if (msg.startsWith("DADOS_GAMES_V1_OK|")) {
-                        val parts = msg.split("|")
-                        if (parts.size >= 3) {
-                            val newUrl = "http://${parts[1]}:${parts[2]}"
-                            if (newUrl != dadosGamesUrl) {
-                                dadosGamesUrl = newUrl
-                                runOnUiThread { updateHud() }
-                                pushAutoNetworkToWeb()
-                            }
+            var foundUrl = ""
+            val st = TvAutoWifiNetworkEngine.getStatus(this)
+            // 1) Teste HTTP direto (funciona no mesmo celular e na mesma rede sem conflito UDP)
+            val candidates = linkedSetOf("http://127.0.0.1:8766")
+            if (st.ipAddress.isNotBlank() && st.ipAddress != "127.0.0.1") {
+                candidates.add("http://${st.ipAddress}:8766")
+            }
+            for (cand in candidates) {
+                val health = httpGetText("$cand/api/health", 1200)
+                if (!health.isNullOrBlank() && health.contains("ok")) {
+                    foundUrl = cand
+                    break
+                }
+            }
+            // 2) Fallback UDP broadcast usando porta efemera (nao da conflito com 8767 do Dados Games)
+            if (foundUrl.isBlank()) {
+                try {
+                    DatagramSocket().use { sock ->
+                        sock.broadcast = true
+                        sock.soTimeout = 2000
+                        val probe = "DISCOVER_DADOS_GAMES_V1".toByteArray(Charsets.UTF_8)
+                        for (t in TvAutoWifiNetworkEngine.getBroadcastTargets(this)) {
+                            runCatching { sock.send(DatagramPacket(probe, probe.size, t, 8767)) }
+                        }
+                        val buf = ByteArray(256)
+                        val pkt = DatagramPacket(buf, buf.size)
+                        sock.receive(pkt)
+                        val msg = String(pkt.data, 0, pkt.length, Charsets.UTF_8).trim()
+                        if (msg.startsWith("DADOS_GAMES_V1_OK|")) {
+                            val parts = msg.split("|")
+                            if (parts.size >= 3) foundUrl = "http://${parts[1]}:${parts[2]}"
                         }
                     }
-                }
-            } catch (_: Exception) {}
+                } catch (_: Exception) {}
+            }
+            if (foundUrl.isNotBlank() && foundUrl != dadosGamesUrl) {
+                dadosGamesUrl = foundUrl
+                runOnUiThread { updateHud() }
+                pushAutoNetworkToWeb()
+            }
             try { Thread.sleep(2500) } catch (_: InterruptedException) { break }
+        }
+    }
+
+    @Volatile
+    private var lastSyncedLibHash: Int = 0
+
+    private fun syncDadosGamesLibraryLoop() {
+        while (running.get()) {
+            val base = dadosGamesUrl
+            if (base.isNotBlank()) {
+                val libJson = httpGetText("$base/api/library", 3500)
+                if (!libJson.isNullOrBlank() && libJson.startsWith("{")) {
+                    TvLightPanelCache.saveMetadataFromLibraryJson(this, libJson)
+                    val h = libJson.hashCode()
+                    if (h != lastSyncedLibHash) {
+                        lastSyncedLibHash = h
+                        injectLibraryIntoWebView(libJson, base)
+                    }
+                }
+            }
+            try { Thread.sleep(3000) } catch (_: InterruptedException) { break }
+        }
+    }
+
+    private fun injectLibraryIntoWebView(libJson: String, baseUrl: String) {
+        val b64 = Base64.encodeToString(libJson.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        val safeBase = baseUrl.replace("'", "")
+        val js = """
+            (function(){
+              try {
+                const raw = decodeURIComponent(escape(atob('$b64')));
+                const data = JSON.parse(raw);
+                const list = Array.isArray(data.games) ? data.games : [];
+                if (typeof appState !== 'undefined' && Array.isArray(appState.customGames)) {
+                  const keep = appState.customGames.filter(g => !(g && g.source === 'dados_games'));
+                  const mapped = list.map(item => ({
+                    id: 'dg-' + item.id,
+                    title: item.name || item.title || 'Jogo Dados Games',
+                    platform: item.platform || item.system || 'PS5',
+                    engine: 'stream',
+                    url: item.streamUrl || ('$safeBase/api/games/' + item.id + '/stream'),
+                    downloadUrl: item.downloadUrl || ('$safeBase/api/games/' + item.id + '/download'),
+                    cover: item.coverUrl || ('$safeBase/api/games/' + item.id + '/cover'),
+                    desc: 'Sincronizado ao vivo do Dados Games (' + (item.sizeMb || 0) + ' MB)',
+                    dgSizeLabel: (item.sizeMb || 0) + ' MB',
+                    source: 'dados_games',
+                    custom: true
+                  }));
+                  appState.customGames = [...keep, ...mapped];
+                  if (typeof sSet === 'function') sSet('ps5_custom_games', appState.customGames);
+                  if (typeof dgWsConnected !== 'undefined') dgWsConnected = true;
+                  if (typeof renderTilesAndHero === 'function') renderTilesAndHero();
+                  if (typeof updateDadosGamesUI === 'function') updateDadosGamesUI();
+                  if (typeof toast === 'function' && mapped.length) toast('Dados Games sincronizado: ' + mapped.length + ' jogo(s)!');
+                }
+              } catch(e) {}
+            })();
+        """.trimIndent()
+        runOnUiThread {
+            updateHud()
+            webView.evaluateJavascript(js, null)
         }
     }
 
