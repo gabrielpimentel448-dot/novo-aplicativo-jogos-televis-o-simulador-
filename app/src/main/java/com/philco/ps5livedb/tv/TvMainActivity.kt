@@ -1,0 +1,268 @@
+package com.philco.ps5livedb.tv
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.wifi.WifiManager
+import android.os.Bundle
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import org.json.JSONObject
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetSocketAddress
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * TvMainActivity v3.0:
+ * - Abre diretamente o Hub PS5 completo (ps5-philco40-tv-standalone.html embutido em assets/)
+ * - Wi-Fi / Ethernet / IPv4 automaticos (sem tela manual de IP)
+ * - Descoberta automatica do Dados Games (UDP 8767) e anuncio da TV-40 (UDP 5001)
+ * - Bridge nativa @JavascriptInterface ("TvNative") + TvVpuWorkerPool (tv_bridge)
+ * - Selo compacto no canto superior com logo neon |S| e status ao vivo
+ */
+class TvMainActivity : AppCompatActivity() {
+
+    private lateinit var webView: WebView
+    private lateinit var hudText: TextView
+    private lateinit var hudPill: LinearLayout
+    private val running = AtomicBoolean(true)
+    private var multicastLock: WifiManager.MulticastLock? = null
+
+    @Volatile
+    private var dadosGamesUrl: String = ""
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun pillBg(fill: String, stroke: String) = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = 99f * resources.displayMetrics.density
+        setColor(Color.parseColor(fill))
+        setStroke(2, Color.parseColor(stroke))
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // Inicia servico de ponte caso exista no repositorio
+        try {
+            val svcClass = Class.forName("com.philco.ps5livedb.tv.TvHubBridgeService")
+            val companion = svcClass.getField("Companion").get(null)
+            companion?.javaClass?.methods?.firstOrNull { it.name == "start" && it.parameterTypes.size == 1 }?.invoke(companion, this)
+        } catch (_: Exception) {}
+
+        acquireMulticastLock()
+
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#04050E"))
+        }
+
+        webView = WebView(this).apply {
+            setBackgroundColor(Color.parseColor("#04050E"))
+            isFocusable = true
+            isFocusableInTouchMode = true
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                allowFileAccess = true
+                allowContentAccess = true
+                mediaPlaybackRequiresUserGesture = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                cacheMode = WebSettings.LOAD_DEFAULT
+            }
+            addJavascriptInterface(TvNativeBridge(), "TvNative")
+            webChromeClient = WebChromeClient()
+            webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    pushAutoNetworkToWeb()
+                }
+            }
+        }
+        root.addView(webView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        // Selo discreto com Logo Neon |S| + status automatico (nao cobre o hub PS5)
+        hudPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = pillBg("#D9060A18", "#38BDF8")
+            setPadding(dp(8), dp(4), dp(12), dp(4))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply {
+                topMargin = dp(10)
+                marginEnd = dp(14)
+            }
+        }
+        hudPill.addView(TvBrandLogoView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginEnd = dp(8) }
+        })
+        hudText = TextView(this).apply {
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+        }
+        hudPill.addView(hudText)
+        root.addView(hudPill)
+
+        setContentView(root)
+        updateHud()
+
+        // Carrega a interface PS5 completa embutida em assets/
+        val hasEmbeddedHtml = try { assets.list("")?.contains("ps5-philco40-tv-standalone.html") == true } catch (_: Exception) { false }
+        if (hasEmbeddedHtml) {
+            webView.loadUrl("file:///android_asset/ps5-philco40-tv-standalone.html")
+        } else {
+            webView.loadDataWithBaseURL(
+                null,
+                "<html><body style='background:#04050E;color:#fff;font-family:sans-serif;padding:32px'><h2>Philco 40\" PS5 GameHub TV</h2><p>Embutindo interface v3.0... Coloque o ZIP completo em Downloads e rode o script novamente.</p></body></html>",
+                "text/html", "UTF-8", null
+            )
+        }
+
+        // Threads VPU dedicadas para descoberta automatica
+        TvVpuWorkerPool.vpuTv.execute { runDadosGamesAutoDiscovery() }
+        TvVpuWorkerPool.vpuPad.execute { runTvBeaconLoop() }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK && webView.canGoBack()) {
+            webView.goBack()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onDestroy() {
+        running.set(false)
+        try { if (multicastLock?.isHeld == true) multicastLock?.release() } catch (_: Exception) {}
+        super.onDestroy()
+    }
+
+    private fun acquireMulticastLock() {
+        try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            multicastLock = wm?.createMulticastLock("philco_tv_v3_discovery")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun updateHud() {
+        val st = TvAutoWifiNetworkEngine.getStatus(this)
+        val dg = if (dadosGamesUrl.isNotBlank()) "Dados OK" else "Buscando Dados"
+        hudText.text = "● ${st.transport} (${st.ipAddress}) • TV-40 • $dg"
+        hudPill.background = if (dadosGamesUrl.isNotBlank()) pillBg("#D9064E3B", "#34D399") else pillBg("#D9060A18", "#38BDF8")
+    }
+
+    private fun pushAutoNetworkToWeb() {
+        val st = TvAutoWifiNetworkEngine.getStatus(this)
+        val vpu = TvVpuWorkerPool.summaryJson()
+        val js = """
+            try {
+              window.__TV_AUTO_NET__ = {connected:${st.connected},internet:${st.hasInternet},transport:'${st.transport}',ip:'${st.ipAddress}',dadosGamesUrl:'$dadosGamesUrl'};
+              window.__TV_VPU__ = $vpu;
+              if (typeof window.onTvAutoNetwork === 'function') window.onTvAutoNetwork(window.__TV_AUTO_NET__);
+              if ('$dadosGamesUrl' && typeof window.onDadosGamesAutoFound === 'function') window.onDadosGamesAutoFound('$dadosGamesUrl');
+            } catch(e) {}
+        """.trimIndent()
+        runOnUiThread { webView.evaluateJavascript(js, null) }
+    }
+
+    private fun runDadosGamesAutoDiscovery() {
+        while (running.get()) {
+            try {
+                DatagramSocket(null).apply {
+                    reuseAddress = true
+                    broadcast = true
+                    soTimeout = 3000
+                    bind(InetSocketAddress(8767))
+                }.use { sock ->
+                    val probe = "DISCOVER_DADOS_GAMES_V1".toByteArray(Charsets.UTF_8)
+                    for (t in TvAutoWifiNetworkEngine.getBroadcastTargets(this)) {
+                        runCatching { sock.send(DatagramPacket(probe, probe.size, t, 8767)) }
+                    }
+                    val buf = ByteArray(256)
+                    val pkt = DatagramPacket(buf, buf.size)
+                    sock.receive(pkt)
+                    val msg = String(pkt.data, 0, pkt.length, Charsets.UTF_8).trim()
+                    if (msg.startsWith("DADOS_GAMES_V1_OK|")) {
+                        val parts = msg.split("|")
+                        if (parts.size >= 3) {
+                            val newUrl = "http://${parts[1]}:${parts[2]}"
+                            if (newUrl != dadosGamesUrl) {
+                                dadosGamesUrl = newUrl
+                                runOnUiThread { updateHud() }
+                                pushAutoNetworkToWeb()
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+            try { Thread.sleep(2500) } catch (_: InterruptedException) { break }
+        }
+    }
+
+    private fun runTvBeaconLoop() {
+        while (running.get()) {
+            try {
+                val st = TvAutoWifiNetworkEngine.getStatus(this)
+                if (st.connected && st.ipAddress != "127.0.0.1") {
+                    val reply = "PHILCO_TV_V8_PRO_OK|${st.ipAddress}|5000|TV-40|000000".toByteArray(Charsets.UTF_8)
+                    DatagramSocket().use { sock ->
+                        sock.broadcast = true
+                        for (t in TvAutoWifiNetworkEngine.getBroadcastTargets(this)) {
+                            runCatching { sock.send(DatagramPacket(reply, reply.size, t, 5001)) }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+            try { Thread.sleep(3000) } catch (_: InterruptedException) { break }
+        }
+    }
+
+    inner class TvNativeBridge {
+        @JavascriptInterface
+        fun getNetworkStatusJson(): String {
+            val st = TvAutoWifiNetworkEngine.getStatus(this@TvMainActivity)
+            return JSONObject()
+                .put("connected", st.connected)
+                .put("hasInternet", st.hasInternet)
+                .put("transport", st.transport)
+                .put("ip", st.ipAddress)
+                .put("dadosGamesUrl", dadosGamesUrl)
+                .toString()
+        }
+
+        @JavascriptInterface
+        fun getVpuSummaryJson(): String = TvVpuWorkerPool.summaryJson()
+
+        @JavascriptInterface
+        fun downloadGameFromPhone(name: String, url: String): Boolean {
+            return GameDownloaderFromPhone.downloadIfUrl(this@TvMainActivity, name, url) { msg ->
+                runOnUiThread {
+                    hudText.text = msg
+                    webView.evaluateJavascript("try{window.onTvDownloadStatus&&window.onTvDownloadStatus('${msg.replace("'", "")}');}catch(e){}", null)
+                }
+            }
+        }
+    }
+}

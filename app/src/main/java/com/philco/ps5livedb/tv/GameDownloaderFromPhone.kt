@@ -5,7 +5,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import kotlin.concurrent.thread
 
 object GameDownloaderFromPhone {
     fun downloadIfUrl(
@@ -15,7 +14,7 @@ object GameDownloaderFromPhone {
         onStatus: (String) -> Unit
     ): Boolean {
         if (!urlOrPath.startsWith("http://") && !urlOrPath.startsWith("https://")) return false
-        thread(name = "tv-game-download") {
+        TvVpuWorkerPool.vpuIo.execute {
             try {
                 val outDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "games_from_phone")
                 outDir.mkdirs()
@@ -23,9 +22,9 @@ object GameDownloaderFromPhone {
                 val dest = File(outDir, safeName)
                 if (dest.exists() && dest.length() > 0L) {
                     onStatus("Jogo ja salvo na TV: ${dest.name} (${dest.length() / 1048576} MB)")
-                    return@thread
+                    return@execute
                 }
-                onStatus("Baixando $gameName do celular Dados Games...")
+                onStatus("Baixando $gameName do Dados Games...")
                 val conn = (URL(urlOrPath).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 10_000
                     readTimeout = 60_000
@@ -33,7 +32,7 @@ object GameDownloaderFromPhone {
                 }
                 if (conn.responseCode != 200) {
                     onStatus("Erro HTTP ${conn.responseCode} ao baixar $gameName")
-                    return@thread
+                    return@execute
                 }
                 val total = conn.contentLengthLong
                 var downloaded = 0L
@@ -56,7 +55,7 @@ object GameDownloaderFromPhone {
                         }
                     }
                 }
-                onStatus("Jogo carregado na TV: ${dest.name} (${downloaded / 1048576} MB)")
+                onStatus("Jogo salvo na TV: ${dest.name} (${downloaded / 1048576} MB)")
             } catch (e: Exception) {
                 onStatus("Falha ao baixar $gameName: ${e.message}")
             }

@@ -35,9 +35,9 @@ object TvAutoWifiNetworkEngine {
             caps != null -> "Rede TV"
             else -> "Offline"
         }
-
         val ip = extractIpv4(lp, context)
-        val bcast = computeBroadcast(ip)
+        val parts = ip.split(".")
+        val bcast = if (parts.size == 4 && ip != "127.0.0.1") "${parts[0]}.${parts[1]}.${parts[2]}.255" else "255.255.255.255"
         return TvWifiLinkInfo(isWifi || isEth || ip != "127.0.0.1", hasInternet, transport, ip, bcast)
     }
 
@@ -49,8 +49,7 @@ object TvAutoWifiNetworkEngine {
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) = onChanged(getStatus(context))
             override fun onLost(network: Network) = onChanged(getStatus(context))
         }
-        try { cm.registerDefaultNetworkCallback(cb) } catch (_: Exception) { return null }
-        return cb
+        return try { cm.registerDefaultNetworkCallback(cb); cb } catch (_: Exception) { null }
     }
 
     @Suppress("DEPRECATION")
@@ -79,11 +78,6 @@ object TvAutoWifiNetworkEngine {
             }
         } catch (_: Exception) {}
         return "127.0.0.1"
-    }
-
-    private fun computeBroadcast(ip: String): String {
-        val parts = ip.split(".")
-        return if (parts.size == 4 && ip != "127.0.0.1") "${parts[0]}.${parts[1]}.${parts[2]}.255" else "255.255.255.255"
     }
 
     fun getBroadcastTargets(context: Context): List<InetAddress> {
