@@ -309,7 +309,7 @@ class TvHubBridgeService : Service() {
                 val addrs = iface.inetAddresses
                 while (addrs.hasMoreElements()) {
                     val addr = addrs.nextElement()
-                    if (!addr.isLoopbackAddress && addr is Inet4Address) return addr.hostAddress ?: continue
+                    if (!addr.isLoopbackAddress && addr is Inet4Address) return addr.hostAddress ?: return@use
                 }
             }
         } catch (_: Exception) {}
