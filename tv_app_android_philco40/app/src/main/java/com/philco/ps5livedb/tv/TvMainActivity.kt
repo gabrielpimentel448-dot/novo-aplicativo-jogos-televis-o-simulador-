@@ -410,4 +410,31 @@ class TvMainActivity : AppCompatActivity() {
         }
 
     }
+
+    override fun onPostCreate(savedInstanceState: android.os.Bundle?) {
+        super.onPostCreate(savedInstanceState)
+        attachTvWifiButton()
+    }
+
+    private fun attachTvWifiButton() {
+        try {
+            val btn = android.widget.Button(this).apply {
+                text = "📶 Wi-Fi"
+                textSize = 11f
+                setTextColor(android.graphics.Color.WHITE)
+                setBackgroundColor(android.graphics.Color.parseColor("#B30A6E7A"))
+                setOnClickListener { TvWifiSelectorHelper.showWifiDialog(this@TvMainActivity) }
+            }
+            val lp = android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.BOTTOM or android.view.Gravity.START
+            ).apply {
+                setMargins(20, 0, 0, 20)
+            }
+            addContentView(btn, lp)
+        } catch (_: Exception) {
+        }
+    }
+
 }

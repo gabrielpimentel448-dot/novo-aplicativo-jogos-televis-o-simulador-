@@ -8287,5 +8287,30 @@
       });
     })();
   </script>
+
+<script>
+/* DADOS_GAMES_PRIMARY_ORDER */
+(function() {
+  try {
+    if (typeof window.getAllGames === 'function' && !window.__dgPrimaryWrapped) {
+      const orig = window.getAllGames;
+      window.__dgPrimaryWrapped = true;
+      window.getAllGames = function() {
+        const list = orig.apply(this, arguments) || [];
+        const dg = [];
+        const other = [];
+        const usb = [];
+        for (const g of list) {
+          const src = String((g && (g.source || g.engine)) || '').toLowerCase();
+          if (src.includes('dados_games') || src === 'stream') dg.push(g);
+          else if (src.includes('usb')) usb.push(g);
+          else other.push(g);
+        }
+        return dg.concat(other, usb);
+      };
+    }
+  } catch (e) {}
+})();
+</script>
 </body>
 </html>
