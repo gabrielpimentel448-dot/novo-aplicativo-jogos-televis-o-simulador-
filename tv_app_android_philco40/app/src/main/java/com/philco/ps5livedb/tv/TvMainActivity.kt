@@ -113,9 +113,9 @@ class TvMainActivity : AppCompatActivity() {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.END
+                Gravity.BOTTOM or Gravity.END
             ).apply {
-                topMargin = dp(10)
+                bottomMargin = dp(12)
                 marginEnd = dp(14)
             }
         }
@@ -128,6 +128,8 @@ class TvMainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
         }
         hudPill.addView(hudText)
+        hudPill.alpha = 0.86f
+        hudPill.setOnClickListener { hudText.visibility = if (hudText.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
         root.addView(hudPill)
 
         setContentView(root)

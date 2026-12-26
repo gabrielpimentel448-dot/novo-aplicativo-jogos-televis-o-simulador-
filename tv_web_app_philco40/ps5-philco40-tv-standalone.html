@@ -1649,7 +1649,7 @@
           <div id="dgStatusLine" style="font-size:13px;font-weight:700;color:#fde047;margin-top:2px;">Canal Local Ativo · Aguardando servidor Dados Games no celular</div>
           <div id="dgTelemetryLine" style="font-size:11.5px;color:#cbd5e1;margin-top:2px;">Seq #0 · 0 jogos sincronizados · 0 saves enviados · Codec: XOR+LZ4 / Zstd</div>
         </div>
-        <input class="ps5-input" id="dgServerUrl" value="ws://192.168.1.105:8770/ws/dados-games" style="width:240px;font-size:12px;" aria-label="Endereço WebSocket Dados Games" />
+        <input class="ps5-input" id="dgServerUrl" value="ws://127.0.0.1:8766/ws/dgm1" style="width:240px;font-size:12px;" aria-label="Endereço WebSocket Dados Games" />
         <input class="ps5-input" id="dgAuthToken" placeholder="Token sessão (opcional)" style="width:145px;font-size:12px;" aria-label="Token Dados Games" />
         <button class="btn-sm primary" id="btnDgConnect" type="button">⚡ Conectar Celular</button>
         <button class="btn-sm blue" id="btnDgRequestSync" type="button">🔄 Sincronizar Seq</button>
@@ -4094,7 +4094,7 @@
       }
 
       function connectDadosGamesWs() {
-        const url = (document.getElementById('dgServerUrl')?.value || 'ws://192.168.1.105:8770/ws/dados-games').trim();
+        const url = (document.getElementById('dgServerUrl')?.value || 'ws://127.0.0.1:8766/ws/dgm1').trim();
         const token = (document.getElementById('dgAuthToken')?.value || 'dados-games-tv40').trim();
         sSet('ps5_dg_url', url);
         try {
@@ -4111,7 +4111,22 @@
             toast('Conectado ao banco Dados Games em tempo real!');
           };
           dgWs.onmessage = (ev) => {
-            if (ev.data instanceof ArrayBuffer) handleDadosGamesFrame(ev.data);
+            if (ev.data instanceof ArrayBuffer) {
+              handleDadosGamesFrame(ev.data);
+            } else if (typeof ev.data === 'string' && ev.data.trim().startsWith('{')) {
+              try {
+                const msg = JSON.parse(ev.data);
+                if (Array.isArray(msg.games)) {
+                  if (typeof window.__applyDadosGamesLibrary === 'function') {
+                    window.__applyDadosGamesLibrary(msg, window.__DG_BASE_URL__ || '');
+                  }
+                } else if (msg.type === 'DGM1_SAVED' || msg.type === 'STAGE_SAVED') {
+                  dgSavesSent++;
+                  updateDadosGamesUI();
+                  dgLog(`RX ${msg.type} seq=#${msg.seq || 0} (${msg.bytes || 0}B WAL)`);
+                }
+              } catch {}
+            }
           };
           dgWs.onerror = () => {
             dgWsConnected = false;
@@ -4734,6 +4749,12 @@
             }
           }
         }
+        if (g.engine === 'stream' || g.source === 'dados_games') {
+          if (typeof window.__openDadosGamesRemoteStream === 'function') {
+            window.__openDadosGamesRemoteStream(g);
+            return;
+          }
+        }
         if (g.engine === 'url' && g.url) {
           window.open(g.url, '_blank', 'noopener');
           toast(`Abrindo stream externo: ${g.title}`);
@@ -5029,6 +5050,226 @@
           hudScore.textContent = `PTS ${score}`;
         }
         if (!settingsModal.classList.contains('hidden')) drawStickPreview(inp);
+
+      /* === TV_NATIVE_DADOS_GAMES_BRIDGE_V4 === */
+      window.__DG_BASE_URL__ = '';
+      window.__ACTIVE_REMOTE_GAME__ = null;
+
+      function __ensureRemoteStreamOverlay() {
+        let ov = document.getElementById('dgRemoteStreamOverlay');
+        if (ov) return ov;
+        ov = document.createElement('div');
+        ov.id = 'dgRemoteStreamOverlay';
+        ov.style.cssText = 'position:fixed;inset:0;z-index:9990;background:rgba(4,5,14,0.97);display:none;flex-direction:column;padding:18px 24px;color:#fff;font-family:system-ui,sans-serif;';
+        ov.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;border-bottom:1px solid rgba(56,189,248,0.35);padding-bottom:10px;">
+            <div>
+              <div id="dgStreamTitle" style="font-size:20px;font-weight:800;color:#38bdf8;">Streaming Remoto • Dados Games</div>
+              <div id="dgStreamMeta" style="font-size:12px;color:#cbd5e1;margin-top:2px;">Conectando ao servidor local (HTTP Range 206 + SQLite WAL)...</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button id="btnDgRangeProbe" type="button" style="padding:8px 14px;border-radius:999px;border:1px solid #38bdf8;background:#0f172a;color:#fff;font-weight:700;cursor:pointer;">Testar Stream 206</button>
+              <button id="btnDgSaveWal" type="button" style="padding:8px 14px;border-radius:999px;border:1px solid #34d399;background:#064e3b;color:#fff;font-weight:700;cursor:pointer;">Salvar Fase (WAL)</button>
+              <button id="btnDgCloseStream" type="button" style="padding:8px 14px;border-radius:999px;border:1px solid #f43f5e;background:#4c0519;color:#fff;font-weight:700;cursor:pointer;">Encerrar</button>
+            </div>
+          </div>
+          <div id="dgStreamBody" style="flex:1;margin-top:12px;display:flex;flex-direction:column;gap:10px;overflow:auto;">
+            <iframe id="dgHtml5Frame" style="display:none;width:100%;flex:1;border:1px solid rgba(56,189,248,0.4);border-radius:12px;background:#000;" allow="autoplay; fullscreen; gamepad"></iframe>
+            <div id="dgStreamConsole" style="flex:1;background:#0b1120;border:1px solid rgba(129,140,248,0.35);border-radius:12px;padding:16px;font-size:13px;line-height:1.55;color:#e2e8f0;white-space:pre-wrap;"></div>
+          </div>`;
+        document.body.appendChild(ov);
+
+        document.getElementById('btnDgCloseStream').onclick = async () => {
+          ov.style.display = 'none';
+          const fr = document.getElementById('dgHtml5Frame');
+          if (fr) { fr.src = 'about:blank'; fr.style.display = 'none'; }
+          const base = window.__DG_BASE_URL__;
+          if (base) {
+            try { await fetch(base + '/api/runtime/stop', { method: 'POST' }); } catch {}
+          }
+          window.__ACTIVE_REMOTE_GAME__ = null;
+        };
+
+        document.getElementById('btnDgSaveWal').onclick = async () => {
+          const g = window.__ACTIVE_REMOTE_GAME__;
+          if (!g) return;
+          const rawId = String(g.id || '').replace(/^dg-/, '');
+          const stageLabel = 'tv_checkpoint_' + new Date().toLocaleTimeString();
+          const statePayload = JSON.stringify({ gameId: rawId, title: g.title, quality: appState.quality, ts: Date.now() });
+          let saved = false;
+          try {
+            if (window.TvNative && typeof window.TvNative.syncStageSaveToPhone === 'function') {
+              saved = !!window.TvNative.syncStageSaveToPhone(rawId, stageLabel, statePayload);
+            }
+          } catch {}
+          if (!saved && window.__DG_BASE_URL__) {
+            try {
+              const r = await fetch(window.__DG_BASE_URL__ + '/api/saves', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ gameId: rawId, stage: stageLabel, state: statePayload })
+              });
+              saved = r.ok;
+            } catch {}
+          }
+          const con = document.getElementById('dgStreamConsole');
+          if (con) con.textContent = (saved ? '[OK] Fase salva no SQLite WAL do celular: ' + stageLabel : '[ERRO] Falha ao salvar fase no celular.') + '\n' + con.textContent;
+          if (typeof toast === 'function') toast(saved ? 'Fase salva no SQLite WAL!' : 'Erro ao salvar fase');
+        };
+
+        document.getElementById('btnDgRangeProbe').onclick = async () => {
+          const g = window.__ACTIVE_REMOTE_GAME__;
+          if (!g || !g.url) return;
+          const con = document.getElementById('dgStreamConsole');
+          try {
+            const t0 = performance.now();
+            const r = await fetch(g.url, { headers: { 'Range': 'bytes=0-65535' } });
+            const buf = await r.arrayBuffer();
+            const dt = (performance.now() - t0).toFixed(1);
+            const cr = r.headers.get('Content-Range') || 'n/a';
+            if (con) con.textContent = `[STREAM 206 OK] HTTP ${r.status} · ${buf.byteLength} bytes lidos em ${dt} ms · Content-Range: ${cr}\n` + con.textContent;
+          } catch (e) {
+            if (con) con.textContent = `[ERRO STREAM] ${e.message || e}\n` + con.textContent;
+          }
+        };
+        return ov;
+      }
+
+      window.__openDadosGamesRemoteStream = async function(g) {
+        const ov = __ensureRemoteStreamOverlay();
+        window.__ACTIVE_REMOTE_GAME__ = g;
+        ov.style.display = 'flex';
+        const titleEl = document.getElementById('dgStreamTitle');
+        const metaEl = document.getElementById('dgStreamMeta');
+        const conEl = document.getElementById('dgStreamConsole');
+        const frameEl = document.getElementById('dgHtml5Frame');
+        const rawId = String(g.id || '').replace(/^dg-/, '');
+        const base = window.__DG_BASE_URL__ || (g.url ? g.url.split('/api/')[0] : '');
+
+        if (titleEl) titleEl.textContent = `${g.title} (${g.platform || 'PS5'})`;
+        if (metaEl) metaEl.textContent = `Fonte: ${base || 'Dados Games'} · Stream URL: ${g.url || 'n/a'}`;
+        if (frameEl) { frameEl.style.display = 'none'; frameEl.src = 'about:blank'; }
+        if (conEl) conEl.textContent = `Iniciando sessao remota no Dados Games (${rawId})...\n`;
+
+        try {
+          if (window.TvNative && typeof window.TvNative.openRemoteGameStream === 'function') {
+            window.TvNative.openRemoteGameStream(rawId, g.title || 'Jogo', g.url || '');
+          }
+        } catch {}
+
+        let launchInfo = null;
+        if (base) {
+          try {
+            const resp = await fetch(base + '/api/runtime/launch', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ gameId: rawId })
+            });
+            if (resp.ok) launchInfo = await resp.json();
+          } catch (e) {
+            if (conEl) conEl.textContent += `[AVISO] /api/runtime/launch indisponivel: ${e.message || e}\n`;
+          }
+        }
+
+        if (launchInfo && launchInfo.engine === 'WEB_HTML5' && launchInfo.playUrl && frameEl) {
+          frameEl.style.display = 'block';
+          frameEl.src = launchInfo.playUrl;
+          if (conEl) conEl.textContent += `[OK] Jogo HTML5 iniciado ao vivo em: ${launchInfo.playUrl}\n`;
+        } else {
+          if (conEl && launchInfo) {
+            conEl.textContent += `[MOTOR] Engine: ${launchInfo.engine} | Emulador no celular: ${launchInfo.emulatorPackage || 'nenhum instalado'} | Aberto no celular: ${launchInfo.launchedOnPhone ? 'SIM' : 'NAO'}\n`;
+            conEl.textContent += `[STREAM] Endpoint HTTP Range 206: ${launchInfo.streamUrl || g.url}\n`;
+          }
+          // Valida leitura de bloco HTTP Range 206 automaticamente ao abrir
+          if (g.url) {
+            try {
+              const t0 = performance.now();
+              const r = await fetch(g.url, { headers: { 'Range': 'bytes=0-65535' } });
+              const buf = await r.arrayBuffer();
+              const dt = (performance.now() - t0).toFixed(1);
+              const cr = r.headers.get('Content-Range') || 'n/a';
+              if (conEl) conEl.textContent += `[OK] Streaming HTTP Range ativo: HTTP ${r.status} (${buf.byteLength} bytes em ${dt} ms · ${cr})\n`;
+            } catch (e) {
+              if (conEl) conEl.textContent += `[ERRO] Falha ao ler stream HTTP Range: ${e.message || e}\n`;
+            }
+          }
+        }
+      };
+
+      window.__applyDadosGamesLibrary = function(data, baseUrl) {
+        const list = Array.isArray(data && data.games) ? data.games : [];
+        const safeBase = (baseUrl || window.__DG_BASE_URL__ || '').replace(/\/+$/, '');
+        if (typeof appState !== 'undefined' && Array.isArray(appState.customGames)) {
+          const keep = appState.customGames.filter(g => !(g && g.source === 'dados_games'));
+          const mapped = list.map(item => ({
+            id: 'dg-' + item.id,
+            title: item.name || item.title || 'Jogo Dados Games',
+            platform: item.platform || item.system || 'PS5',
+            engine: 'stream',
+            url: item.streamUrl || (safeBase ? `${safeBase}/api/games/${item.id}/stream` : ''),
+            downloadUrl: item.downloadUrl || (safeBase ? `${safeBase}/api/games/${item.id}/download` : ''),
+            cover: item.coverUrl || (safeBase ? `${safeBase}/api/games/${item.id}/cover` : ''),
+            desc: `Sincronizado ao vivo do Dados Games (${item.sizeMb || 0} MB)`,
+            dgSizeLabel: `${item.sizeMb || 0} MB`,
+            source: 'dados_games',
+            custom: true
+          }));
+          appState.customGames = [...keep, ...mapped];
+          if (typeof sSet === 'function') sSet('ps5_custom_games', appState.customGames);
+          if (typeof renderTilesAndHero === 'function') renderTilesAndHero();
+          if (typeof updateDadosGamesUI === 'function') updateDadosGamesUI();
+        }
+      };
+
+      window.onTvAutoNetwork = function(net) {
+        if (!net) return;
+        if (net.dadosGamesUrl) window.onDadosGamesAutoFound(net.dadosGamesUrl);
+      };
+
+      window.onDadosGamesAutoFound = function(baseUrl) {
+        if (!baseUrl) return;
+        const clean = String(baseUrl).replace(/\/+$/, '');
+        window.__DG_BASE_URL__ = clean;
+        const wsUrl = clean.replace(/^http/i, 'ws') + '/ws/dgm1';
+        const inp = document.getElementById('dgServerUrl');
+        if (inp && inp.value !== wsUrl) inp.value = wsUrl;
+        if (typeof sSet === 'function') sSet('ps5_dg_url', wsUrl);
+        if (!dgWsConnected && typeof connectDadosGamesWs === 'function') {
+          try { connectDadosGamesWs(); } catch {}
+        }
+        fetch(clean + '/api/library').then(r => r.ok ? r.text() : '').then(txt => {
+          if (!txt || !txt.startsWith('{')) return;
+          try {
+            if (window.TvNative && typeof window.TvNative.saveLightPanelJson === 'function') {
+              window.TvNative.saveLightPanelJson(txt);
+            }
+          } catch {}
+          try { window.__applyDadosGamesLibrary(JSON.parse(txt), clean); } catch {}
+        }).catch(() => {});
+      };
+
+      window.onRemoteGameReady = function(info) {
+        if (!info) return;
+        const con = document.getElementById('dgStreamConsole');
+        if (con) con.textContent = `[TV NATIVE] Stream pronto: ${info.name || info.id} -> ${info.streamUrl || ''}\n` + con.textContent;
+      };
+
+      // Boot inicial pela ponte nativa TvNative (restaura cache leve + rede automaticamente)
+      setTimeout(() => {
+        try {
+          if (window.TvNative) {
+            if (typeof window.TvNative.getLightPanelJson === 'function') {
+              const cached = window.TvNative.getLightPanelJson();
+              if (cached && cached.startsWith('{')) window.__applyDadosGamesLibrary(JSON.parse(cached), '');
+            }
+            if (typeof window.TvNative.getNetworkStatusJson === 'function') {
+              const net = JSON.parse(window.TvNative.getNetworkStatusJson());
+              window.onTvAutoNetwork(net);
+            }
+          }
+        } catch {}
+      }, 450);
+
         requestAnimationFrame(loop);
       }
 
