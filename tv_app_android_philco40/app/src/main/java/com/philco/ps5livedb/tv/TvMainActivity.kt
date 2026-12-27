@@ -413,10 +413,10 @@ class TvMainActivity : AppCompatActivity() {
 
     override fun onPostCreate(savedInstanceState: android.os.Bundle?) {
         super.onPostCreate(savedInstanceState)
-        attachTvWifiButton()
+        TvQuickBarHelper.attach(this)
     }
 
-    private fun attachTvWifiButton() {
+    private fun TvQuickBarHelper.attach(this) {
         try {
             val btn = android.widget.Button(this).apply {
                 text = "📶 Wi-Fi"
