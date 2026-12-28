@@ -416,7 +416,7 @@ class TvMainActivity : AppCompatActivity() {
         TvQuickBarHelper.attach(this)
     }
 
-    private fun TvQuickBarHelper.attach(this) {
+    private fun attachLegacyRemoved_1() {
         try {
             val btn = android.widget.Button(this).apply {
                 text = "📶 Wi-Fi"
